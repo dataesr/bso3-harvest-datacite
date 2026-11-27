@@ -343,9 +343,15 @@ from zipfile import ZipFile
 import json
 import shutil
 CHUNK_SIZE = 128
+@retry(delay=10, tries=4, backoff=2, logger=logger)
 def get_last_ror_dump_url():
     ROR_URL = "https://zenodo.org/api/communities/ror-data/records?q=&sort=newest"
-    response = requests.get(url=ROR_URL).json()
+    r = requests.get(url=ROR_URL, timeout=60)
+    r.raise_for_status()
+    try:
+        response = r.json()
+    except ValueError as e:
+        raise ValueError(f"Zenodo returned non-JSON response (status {r.status_code}, content-type {r.headers.get('content-type')}): {r.text[:200]!r}") from e
     ror_dump_url = response["hits"]["hits"][0]["files"][-1]["links"]["self"]
     logger.debug(f"Last ROR dump url found: {ror_dump_url}")
     return ror_dump_url
@@ -357,7 +363,8 @@ def download_ror_data() -> list:
     logger.debug(f'download ROR from {ROR_DUMP_URL}')
     ror_downloaded_file = 'ror_data_dump.zip'
     ror_unzipped_folder = mkdtemp()
-    response = requests.get(url=ROR_DUMP_URL, stream=True)
+    response = requests.get(url=ROR_DUMP_URL, stream=True, timeout=600)
+    response.raise_for_status()
     with open(file=ror_downloaded_file, mode='wb') as file:
         for chunk in response.iter_content(chunk_size=CHUNK_SIZE):
             file.write(chunk)
@@ -385,7 +392,13 @@ def download_ror_data() -> list:
 
 def update_french_rors():
     french_rors = set([])
-    all_rors = download_ror_data()
+    try:
+        all_rors = download_ror_data()
+    except Exception as e:
+        if os.path.exists('/data/french_rors.pkl'):
+            logger.error(f'ROR download failed, keeping existing /data/french_rors.pkl: {e}')
+            return
+        raise
     for r in all_rors:
         for loc in r.get('locations', []):
             if loc.get('geonames_details', {}).get('country_code', '').lower() in FRENCH_ALPHA2:
